@@ -1,0 +1,184 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum LeadStatus {
+  ASSIGNED
+  PENDING
+}
+
+enum AssignmentRole {
+  MANDATORY
+  POOL
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum NotificationChannel {
+  EMAIL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model Service {
+  id               String            @id @default(cuid())
+  code             String            @unique // "SERVICE_1", "SERVICE_2", "SERVICE_3"
+  name             String            @unique // "Service 1", "Service 2", "Service 3"
+  description      String?
+  createdAt        DateTime          @default(now())
+  providerServices ProviderService[]
+  leads            Lead[]
+  assignments      LeadAssignment[]
+  rotationState    RotationState?
+}
+
+model Provider {
+  id                    String            @id @default(cuid())
+  code                  String            @unique // "PROVIDER_1" .. "PROVIDER_8"
+  name                  String            @unique // "Provider 1" .. "Provider 8"
+  email                 String            @unique
+  isActive              Boolean           @default(true)
+  quota                 Int               @default(10)
+  used                  Int               @default(0)
+  quotaPeriod           String            // "YYYY-MM" (UTC)
+  subscriptionActive    Boolean           @default(true)
+  subscriptionUpdatedAt DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  providerServices      ProviderService[]
+  assignments           LeadAssignment[]
+  rotationCursors       RotationState[]
+  payments              Payment[]
+  notifications         Notification[]
+}
+
+model ProviderService {
+  id          String   @id @default(cuid())
+  providerId  String
+  serviceId   String
+  isMandatory Boolean  @default(false)
+  poolOrder   Int      @default(0) // deterministic order for round-robin pool
+  provider    Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  service     Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, serviceId])
+  @@index([serviceId, isMandatory, poolOrder])
+}
+
+model Lead {
+  id            String           @id @default(cuid())
+  customerName  String
+  mobile        String           // normalized 10-digit string
+  city          String
+  description   String
+  serviceId     String
+  status        LeadStatus       @default(PENDING)
+  pendingReason String?
+  assignedAt    DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  service       Service          @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  assignments   LeadAssignment[]
+  notifications Notification[]
+
+  @@unique([mobile, serviceId])
+  @@index([serviceId, status, createdAt])
+  @@index([createdAt])
+}
+
+model LeadAssignment {
+  id           String         @id @default(cuid())
+  leadId       String
+  providerId   String
+  serviceId    String
+  role         AssignmentRole
+  assignedAt   DateTime       @default(now())
+  lead         Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  provider     Provider       @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  service      Service        @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  notification Notification?
+
+  @@unique([leadId, providerId])
+  @@index([providerId, assignedAt])
+  @@index([serviceId])
+}
+
+model RotationState {
+  id             String    @id @default(cuid())
+  serviceId      String    @unique
+  lastProviderId String?
+  updatedAt      DateTime  @updatedAt
+  service        Service   @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  lastProvider   Provider? @relation(fields: [lastProviderId], references: [id], onDelete: SetNull)
+}
+
+model Payment {
+  id            String         @id @default(cuid())
+  providerId    String
+  amount        Int            // smallest currency unit (e.g., paise)
+  currency      String         @default("INR")
+  planName      String         @default("Monthly Plan (10 Leads)")
+  status        PaymentStatus  @default(PENDING)
+  failureReason String?
+  paidAt        DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  provider      Provider       @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  events        PaymentEvent[]
+
+  @@index([providerId, status, createdAt])
+}
+
+model PaymentEvent {
+  id         String   @id @default(cuid())
+  eventId    String   @unique
+  paymentId  String?
+  eventType  String   // "payment.success" | "payment.failed"
+  outcome    String   // "APPLIED_SUCCESS" | "APPLIED_FAILED" | "IGNORED_NOT_PENDING" | "PAYMENT_NOT_FOUND"
+  payload    Json
+  receivedAt DateTime @default(now())
+  payment    Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([paymentId, receivedAt])
+}
+
+model Notification {
+  id               String              @id @default(cuid())
+  leadId           String
+  providerId       String
+  leadAssignmentId String              @unique
+  channel          NotificationChannel @default(EMAIL)
+  status           NotificationStatus  @default(PENDING)
+  attempts         Int                 @default(0)
+  lastError        String?
+  sentAt           DateTime?
+  lastAttemptAt    DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  lead             Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  provider         Provider            @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  leadAssignment   LeadAssignment      @relation(fields: [leadAssignmentId], references: [id], onDelete: Cascade)
+
+  @@index([status, updatedAt])
+  @@index([leadId])
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
